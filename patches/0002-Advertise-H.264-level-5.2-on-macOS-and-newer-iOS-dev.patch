@@ -1,0 +1,103 @@
+From 4de22c8053be07e207b0634832c1d91ae42f4d1c Mon Sep 17 00:00:00 2001
+From: suzu1219 <360195202+suzu1219@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 12:58:11 +0900
+Subject: [PATCH 2/3] Advertise H.264 level 5.2 on macOS and newer iOS devices
+
+The Objective-C H.264 codecs advertised profile-level-id level 3.1 on
+macOS, and level 4.1 for iPhones and iPads missing from the device table
+(every device newer than the table). Level 3.1 only allows 1280x720 at
+30 fps and level 4.1 does not cover 1080p-class frames at 60 fps, so
+screen sharing at desktop resolutions made the VideoToolbox encoder fail
+and fall back to the next codec, disrupting the stream.
+
+VideoToolbox on every supported Mac, and on every iPhone and iPad listed
+in the table since the iPhone 8, handles level 5.2. Advertise 5.2 on
+macOS and use it as the fallback for unlisted iPhones and iPads.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../video_codec/RTCH264ProfileLevelId.mm       | 18 ++++++++++++++++--
+ .../video_codec/UIDevice+H264Profile.mm        |  4 +++-
+ .../unittests/RTCH264ProfileLevelId_xctest.m   |  7 +++++++
+ 3 files changed, 26 insertions(+), 3 deletions(-)
+
+diff --git a/sdk/objc/components/video_codec/RTCH264ProfileLevelId.mm b/sdk/objc/components/video_codec/RTCH264ProfileLevelId.mm
+index 2dc66d1514..8a6e06c9a0 100644
+--- a/sdk/objc/components/video_codec/RTCH264ProfileLevelId.mm
++++ b/sdk/objc/components/video_codec/RTCH264ProfileLevelId.mm
+@@ -29,6 +29,8 @@
+ NSString *const kRTCVideoCodecH264Name = @(webrtc::kH264CodecName);
+ NSString *const kRTCLevel31ConstrainedHigh = @"640c1f";
+ NSString *const kRTCLevel31ConstrainedBaseline = @"42e01f";
++NSString *const kRTCLevel52ConstrainedHigh = @"640c34";
++NSString *const kRTCLevel52ConstrainedBaseline = @"42e034";
+ NSString *const kRTCMaxSupportedH264ProfileLevelConstrainedHigh =
+     MaxSupportedProfileLevelConstrainedHigh();
+ NSString *const kRTCMaxSupportedH264ProfileLevelConstrainedBaseline =
+@@ -59,8 +61,16 @@
+   if (profile != nil) {
+     return profile;
+   }
+-#endif
+   return kRTCLevel31ConstrainedBaseline;
++#elif defined(WEBRTC_MAC)
++  // Every Mac supported by WebRTC encodes and decodes H.264 in VideoToolbox up
++  // to level 5.2. Level 3.1 only allows 1280x720 at 30 fps, which makes the
++  // encoder fail (and fall back to another codec) for screen sharing at
++  // desktop resolutions.
++  return kRTCLevel52ConstrainedBaseline;
++#else
++  return kRTCLevel31ConstrainedBaseline;
++#endif
+ }
+ 
+ NSString *MaxSupportedProfileLevelConstrainedHigh() {
+@@ -70,8 +80,12 @@
+   if (profile != nil) {
+     return profile;
+   }
+-#endif
+   return kRTCLevel31ConstrainedHigh;
++#elif defined(WEBRTC_MAC)
++  return kRTCLevel52ConstrainedHigh;
++#else
++  return kRTCLevel31ConstrainedHigh;
++#endif
+ }
+ 
+ }  // namespace
+diff --git a/sdk/objc/components/video_codec/UIDevice+H264Profile.mm b/sdk/objc/components/video_codec/UIDevice+H264Profile.mm
+index 689a53fcb9..6905f31674 100644
+--- a/sdk/objc/components/video_codec/UIDevice+H264Profile.mm
++++ b/sdk/objc/components/video_codec/UIDevice+H264Profile.mm
+@@ -317,8 +317,10 @@
+     return result->profile;
+   }
+   if ([machineName hasPrefix:@"iPhone"] || [machineName hasPrefix:@"iPad"]) {
++    // Devices newer than the table above all support High profile level 5.2,
++    // like every iPhone and iPad listed since the iPhone 8.
+     H264ProfileLevelId fallbackProfile{H264Profile::kProfileHigh,
+-                                       H264Level::kLevel4_1};
++                                       H264Level::kLevel5_2};
+     return fallbackProfile;
+   }
+   if ([machineName hasPrefix:@"iPod"]) {
+diff --git a/sdk/objc/unittests/RTCH264ProfileLevelId_xctest.m b/sdk/objc/unittests/RTCH264ProfileLevelId_xctest.m
+index e375fe0c50..e43917caa0 100644
+--- a/sdk/objc/unittests/RTCH264ProfileLevelId_xctest.m
++++ b/sdk/objc/unittests/RTCH264ProfileLevelId_xctest.m
+@@ -47,4 +47,11 @@ - (void)testInitWithProfileAndLevel {
+   XCTAssertEqualObjects(profileLevelId.hexString, level31ConstrainedBaseline);
+ }
+ 
++- (void)testMaxSupportedLevelAllowsDesktopResolutionsOnMac {
++#if TARGET_OS_OSX
++  XCTAssertEqualObjects(kRTCMaxSupportedH264ProfileLevelConstrainedHigh, @"640c34");
++  XCTAssertEqualObjects(kRTCMaxSupportedH264ProfileLevelConstrainedBaseline, @"42e034");
++#endif
++}
++
+ @end
+-- 
+2.54.0 (Apple Git-157)
+
