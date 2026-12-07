@@ -1,49 +1,42 @@
 # webrtc-system-audio
 
-Patches for [WebRTC](https://webrtc.googlesource.com/src) that add **sending the
-audio a computer plays out** ("system audio" or "screen audio") as a first-class
-feature, plus two fixes for low-latency H.264 screen sharing on Apple platforms.
+[WebRTC](https://webrtc.googlesource.com/src) に「パソコンが鳴らしている音（画面の音）を送る」機能を正式に足す差分と、Apple の機器で H.264 の画面共有を低遅延にする直し2つです。
 
-They were written for a Mac → iPhone screen sharing app (whole screen plus its
-sound, mostly for visual novels), but nothing in them is specific to that app.
+Mac の画面と音を iPhone に送るアプリ（主にノベルゲーム用）のために作りましたが、中身はそのアプリに限らず使えます。
 
-[日本語の説明は下にあります](#日本語)
+## 差分
 
-## The patches
-
-| Patch | What it does |
+| 差分 | 中身 |
 |---|---|
-| `0001` Add system audio sending with music fidelity | Audio sources that deliver their own audio (no microphone, no voice processing, ADM left alone), W3C-style content hints, music sent as stereo Opus at 128 kbps without DTX and without SDP munging, a ScreenCaptureKit system audio capturer for macOS 13+, a playout-only audio device module for iOS, and Objective-C/Swift API. Includes unit tests, an end-to-end integration test, an example and a README (`modules/system_audio_capture/README.md`). |
-| `0002` Advertise H.264 level 5.2 on macOS and newer iOS devices | The Objective-C SDK advertised level 3.1 on macOS and 4.1 on unknown iOS devices. Desktop-sized frames (e.g. 1812×1178 at 60 fps) then fail in the VideoToolbox encoder and the call silently falls back to VP8. |
-| `0003` Use VideoToolbox low-latency rate control in the H.264 encoder | Requests `kVTVideoEncoderSpecification_EnableLowLatencyRateControl` (iOS 14.5+, macOS 11.3+), falling back to regular rate control if the session cannot be created with it. Without it the encoder overshoots low targets and the excess queues in the pacer; in our Wi-Fi tests the pacer delay dropped from 80–110 ms to a few milliseconds. |
+| `0001` 画面の音を音楽向けの質で送る | 自分で音を用意する音源（マイクを開かない・声向けの加工をしない・音の機器の設定を変えない）。W3C に合わせた中身の種類の指定。音楽はステレオの Opus・128kbps・無音の間引き（DTX）なしで送る（SDP の書き換えは要らない）。macOS 13 以降は ScreenCaptureKit で取り込む。iPhone 側は通話モードにならない再生専用の鳴らし方。Objective-C・Swift から使える。テスト・つないで試すテスト・例・説明（`modules/system_audio_capture/README.md`）つき |
+| `0002` macOS と新しい iOS 機で H.264 のレベル 5.2 を名乗る | 今までは Mac で 3.1、分からない iOS 機で 4.1 を名乗っていた。そのため画面ほどの大きさ（例：1812×1178・60fps）だと VideoToolbox の圧縮に失敗し、知らないうちに VP8 に落ちていた |
+| `0003` H.264 の圧縮で VideoToolbox の低遅延の量の調整を使う | `kVTVideoEncoderSpecification_EnableLowLatencyRateControl`（iOS 14.5 以降・macOS 11.3 以降）を使う。これで作れないときは普通の調整に戻る。これが無いと低い目標を超えて出し、あふれた分が送り待ちにたまる。Wi-Fi の実験では送り待ちが 80〜110ms から数ms に減った |
 
-## Applying them
+## 当て方
 
-The patches are made against WebRTC commit
-`b8f77ebd4857fd0ac8879672869a573eaab480d9` (2026-12-05). Fetch WebRTC with
-[depot_tools](https://webrtc.googlesource.com/src/+/main/docs/native-code/development/)
-as usual (`fetch --nohooks webrtc_ios` for Apple platforms), then:
+WebRTC のコミット `b8f77ebd4857fd0ac8879672869a573eaab480d9`（2026-12-05）に合わせて作ってあります。
+いつもどおり [depot_tools](https://webrtc.googlesource.com/src/+/main/docs/native-code/development/) で WebRTC を取ってきて（Apple 向けは `fetch --nohooks webrtc_ios`）、次を打ちます。
 
 ```sh
 ./apply.sh path/to/webrtc/src
 ```
 
-This checks out the base commit on a new branch `system-audio` and applies the
-patches with `git am`. Later WebRTC commits may need small conflict fixes.
+元のコミットを新しいブランチ `system-audio` に出し、`git am` で差分を当てます。
+もっと新しい WebRTC では、少しぶつかりを直す必要があるかもしれません。
 
-## Using the system audio API
+## 画面の音を送る使い方
 
-Sending from a Mac (requires the Screen Recording permission):
+Mac から送る（画面収録の許可が要ります）：
 
 ```swift
 let factory = RTCPeerConnectionFactory()
-if let source = factory.systemAudioSource() {   // nil before macOS 13
+if let source = factory.systemAudioSource() {   // macOS 13 より前は nil
   let track = factory.audioTrack(with: source, trackId: "system_audio")
   peerConnection.add(track, streamIds: ["screen_audio"])
 }
 ```
 
-Receiving on iOS without turning the audio session into a voice call:
+iPhone で、音の設定を通話にしないで受ける：
 
 ```swift
 let factory = RTCPeerConnectionFactory(
@@ -51,32 +44,13 @@ let factory = RTCPeerConnectionFactory(
     decoderFactory: RTCDefaultVideoDecoderFactory())
 ```
 
-The C++ API, options and the full list of tests are described in
-`modules/system_audio_capture/README.md` (added by patch 0001).
+C++ からの使い方・設定・テストの一覧は `modules/system_audio_capture/README.md`（0001 で足されます）にあります。
 
-### Tips from using it
+### 使ってみて分かったこと
 
-* Give audio and video **different stream ids**. In the same stream, WebRTC
-  synchronizes them and delays the video to match the audio jitter buffer.
-* For screen sharing over Wi-Fi, set a **minimum bandwidth estimate**
-  (`setBweMinBitrateBps`, e.g. 6 Mbps). Otherwise the estimate can drop to
-  0.5 Mbps on a Wi-Fi latency spike and, while the screen is static, never
-  recover; the next large change then waits hundreds of milliseconds in the pacer.
+* 音と映像は**別のストリーム ID** にしてください。同じだと WebRTC が両方を合わせようとして、音の待ち合わせの分だけ映像が遅れます。
+* Wi-Fi で画面を共有するときは、**帯域の見積もりの下限**（`setBweMinBitrateBps`、例：6 Mbps）を決めてください。決めないと、Wi-Fi が一瞬遅れたときに見積もりが 0.5 Mbps まで下がり、画面が動かないあいだは戻りません。次に画面が大きく変わったとき、送り待ちで数百ms 待つことになります。
 
-## License
+## ライセンス
 
-Same as WebRTC: BSD 3-clause, see [LICENSE](LICENSE) and [PATENTS](PATENTS).
-
----
-
-## 日本語
-
-[WebRTC](https://webrtc.googlesource.com/src) に「パソコンが鳴らしている音（画面の音）を送る」機能を正式に足す差分と、Apple の機器で H.264 の画面共有を低遅延にする直し2つです。
-
-| 差分 | 中身 |
-|---|---|
-| `0001` | 画面の音を送る機能。マイクを開かず、声向けの加工（エコー消しなど）をせず、音楽向けにステレオ・128kbps で送る。macOS 13 以降は ScreenCaptureKit で取り込む。iPhone 側は通話モードにならない再生専用の鳴らし方。テストと例つき |
-| `0002` | H.264 のレベルを 5.2 まで名乗る。今までは Mac で 3.1 だったため、大きな画面で圧縮に失敗して VP8 に落ちていた |
-| `0003` | VideoToolbox の「低遅延の量の調整」を使う。Wi-Fi の実験で送り待ちが 80〜110ms から数ms に減った |
-
-当て方は上の「Applying them」、使い方は「Using the system audio API」を見てください。ライセンスは WebRTC と同じ BSD 3-clause です。
+WebRTC と同じ BSD 3-clause です。[LICENSE](LICENSE) と [PATENTS](PATENTS) を見てください。
